@@ -11,78 +11,90 @@ struct EditorView: View {
     }
 
     var body: some View {
-        ZStack {
-            AppTheme.background.ignoresSafeArea()
+        GeometryReader { screenProxy in
+            let metrics = AppTheme.windowMetrics
+            let globalFrame = screenProxy.frame(in: .global)
+            let extraTop = max(0, metrics.safeArea.top - max(0, globalFrame.minY))
+            let bottomGap = metrics.height > 0 ? max(0, metrics.height - globalFrame.maxY) : screenProxy.safeAreaInsets.bottom
+            let extraBottom = max(0, metrics.safeArea.bottom - bottomGap)
 
-            VStack(spacing: 0) {
-                // Top toolbar
-                topBar
-
-                // Photo canvas
-                ImageCanvasView(viewModel: viewModel)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                // Active tool panel
+            ZStack {
                 VStack(spacing: 0) {
-                    Divider().background(AppTheme.border)
+                    // Top toolbar (kept safely below status bar / Dynamic Island)
+                    topBar
+                        .padding(.top, extraTop)
+                        .background(AppTheme.background)
+                        .zIndex(5)
 
-                    Group {
-                        switch viewModel.activeTab {
-                        case .filter:
-                            FilterPanelView(
-                                activeCategory: $viewModel.activeFilterCategory,
-                                selectedFilterID: viewModel.editState.selectedFilterID,
-                                intensity: viewModel.editState.filterIntensity,
-                                thumbnails: viewModel.filterThumbnails,
-                                onSelectPreset: { viewModel.selectFilter($0) },
-                                onIntensityChanged: { value, editing in
-                                    viewModel.setFilterIntensity(value, isEditing: editing)
-                                }
-                            )
-                        case .adjust:
-                            AdjustPanelView(viewModel: viewModel)
-                        case .crop:
-                            CropPanelView(viewModel: viewModel)
-                        case .beauty:
-                            BeautyPanelView(viewModel: viewModel)
-                        case .mask:
-                            MaskPanelView(viewModel: viewModel)
+                    // Photo canvas
+                    ImageCanvasView(viewModel: viewModel)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // Active tool panel
+                    VStack(spacing: 0) {
+                        Divider().background(AppTheme.border)
+
+                        Group {
+                            switch viewModel.activeTab {
+                            case .filter:
+                                FilterPanelView(
+                                    activeCategory: $viewModel.activeFilterCategory,
+                                    selectedFilterID: viewModel.editState.selectedFilterID,
+                                    intensity: viewModel.editState.filterIntensity,
+                                    thumbnails: viewModel.filterThumbnails,
+                                    onSelectPreset: { viewModel.selectFilter($0) },
+                                    onIntensityChanged: { value, editing in
+                                        viewModel.setFilterIntensity(value, isEditing: editing)
+                                    }
+                                )
+                            case .adjust:
+                                AdjustPanelView(viewModel: viewModel)
+                            case .crop:
+                                CropPanelView(viewModel: viewModel)
+                            case .beauty:
+                                BeautyPanelView(viewModel: viewModel)
+                            case .mask:
+                                MaskPanelView(viewModel: viewModel)
+                            }
                         }
+                        .frame(minHeight: 196, alignment: .center)
+
+                        Divider().background(AppTheme.border)
+
+                        // Bottom 5-tab bar
+                        bottomTabBar
+                            .padding(.bottom, extraBottom)
                     }
-                    .frame(minHeight: 196, alignment: .center)
-
-                    Divider().background(AppTheme.border)
-
-                    // Bottom 5-tab bar
-                    bottomTabBar
+                    .background(AppTheme.panel.ignoresSafeArea(edges: .bottom))
                 }
-                .background(AppTheme.panel.ignoresSafeArea(edges: .bottom))
-            }
 
-            // Floating toast message
-            if let message = viewModel.toastMessage {
-                VStack {
-                    HStack(spacing: 8) {
-                        Image(systemName: viewModel.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .foregroundColor(viewModel.toastIsError ? AppTheme.danger : AppTheme.success)
-                        Text(message)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.white)
+                // Floating toast message
+                if let message = viewModel.toastMessage {
+                    VStack {
+                        HStack(spacing: 8) {
+                            Image(systemName: viewModel.toastIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                .foregroundColor(viewModel.toastIsError ? AppTheme.danger : AppTheme.success)
+                            Text(message)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.surfaceElevated.opacity(0.96))
+                        .overlay(
+                            Capsule().stroke(AppTheme.border, lineWidth: 0.8)
+                        )
+                        .clipShape(Capsule())
+                        .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
+                        .padding(.top, extraTop + 58)
+                        Spacer()
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(AppTheme.surfaceElevated.opacity(0.96))
-                    .overlay(
-                        Capsule().stroke(AppTheme.border, lineWidth: 0.8)
-                    )
-                    .clipShape(Capsule())
-                    .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
-                    .padding(.top, 58)
-                    Spacer()
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(10)
                 }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .zIndex(10)
             }
+            .frame(width: screenProxy.size.width, height: screenProxy.size.height)
+            .background(AppTheme.background.ignoresSafeArea())
         }
         .sheet(isPresented: $viewModel.showExportSheet) {
             ExportSheetView(viewModel: viewModel)
@@ -124,10 +136,12 @@ struct EditorView: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(AppTheme.textPrimary)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .background(AppTheme.surface)
                     .clipShape(Circle())
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
 
             Spacer()
 
@@ -139,8 +153,10 @@ struct EditorView: View {
                     Image(systemName: "arrow.uturn.backward")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundColor(viewModel.canUndo ? AppTheme.textPrimary : AppTheme.textTertiary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(!viewModel.canUndo)
 
                 Button {
@@ -149,8 +165,10 @@ struct EditorView: View {
                     Image(systemName: "arrow.uturn.forward")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundColor(viewModel.canRedo ? AppTheme.textPrimary : AppTheme.textTertiary)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(!viewModel.canRedo)
 
                 Button {
@@ -159,9 +177,11 @@ struct EditorView: View {
                     Text("还原")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(viewModel.editState.hasAnyEdits ? AppTheme.textSecondary : AppTheme.textTertiary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 34)
+                        .padding(.horizontal, 10)
+                        .frame(height: 36)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(!viewModel.editState.hasAnyEdits)
             }
             .background(AppTheme.surface)
@@ -181,10 +201,12 @@ struct EditorView: View {
                 }
                 .foregroundColor(.black)
                 .padding(.horizontal, 14)
-                .frame(height: 34)
+                .frame(height: 36)
                 .background(AppTheme.accent)
                 .clipShape(Capsule())
+                .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

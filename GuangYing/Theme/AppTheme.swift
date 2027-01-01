@@ -39,4 +39,13 @@ enum AppTheme {
     static func hapticError() {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
+
+    /// Reads the physical foreground window's safe area insets and height as a fallback
+    /// when SwiftUI collapses safe areas inside `fullScreenCover`.
+    static var windowMetrics: (safeArea: UIEdgeInsets, height: CGFloat) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let keyWindow = activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first
+        return (keyWindow?.safeAreaInsets ?? .zero, keyWindow?.bounds.height ?? 0)
+    }
 }
