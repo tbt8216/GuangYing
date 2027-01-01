@@ -23,7 +23,18 @@ jobs:
       - name: Build unsigned iOS app & package IPA
         run: |
           chmod +x scripts/build_unsigned_ipa.sh
-          ./scripts/build_unsigned_ipa.sh
+          set -o pipefail
+          ./scripts/build_unsigned_ipa.sh 2>&1 | tee build.log
+
+      - name: Surface build errors as annotations
+        if: failure()
+        run: |
+          grep -E "error:|BUILD FAILED|The following build commands failed" build.log | head -50 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          tail -30 build.log | while IFS= read -r line; do
+            echo "::notice::tail: $line"
+          done
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
