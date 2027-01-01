@@ -636,8 +636,8 @@ struct FilterPreset: Identifiable, Equatable {
                 warmth: -0.03,
                 shadowTint: RGBColor(r: -0.01, g: 0.0, b: 0.03),
                 highlightTint: RGBColor(r: 0.02, g: 0.02, b: 0.01),
-                sharpen: 0.18,
-                vignette: 0.14
+                vignette: 0.14,
+                sharpen: 0.18
             )
         )
     ]
@@ -679,8 +679,8 @@ struct FilterPreset: Identifiable, Equatable {
                 tint: 0.14,
                 shadowTint: RGBColor(r: 0.06, g: -0.04, b: 0.13),
                 highlightTint: RGBColor(r: -0.08, g: 0.10, b: 0.12),
-                sharpen: 0.22,
-                vignette: 0.28
+                vignette: 0.28,
+                sharpen: 0.22
             )
         ),
         FilterPreset(
@@ -756,8 +756,8 @@ struct FilterPreset: Identifiable, Equatable {
                 tint: -0.04,
                 shadowTint: RGBColor(r: -0.07, g: 0.04, b: 0.07),
                 highlightTint: RGBColor(r: 0.02, g: 0.05, b: 0.06),
-                sharpen: 0.32,
-                vignette: 0.26
+                vignette: 0.26,
+                sharpen: 0.32
             )
         ),
         FilterPreset(
