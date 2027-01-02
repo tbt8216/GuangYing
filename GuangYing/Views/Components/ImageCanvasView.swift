@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Main canvas displaying the rendered photo with pinch-to-zoom, compare mode, and optional crop overlay.
+/// Main canvas displaying the rendered photo with pinch-to-zoom, press-and-hold original compare,
+/// crop overlay, and brush overlays for 局部去瑕 and 本地移除.
 struct ImageCanvasView: View {
     @ObservedObject var viewModel: EditorViewModel
 
@@ -9,6 +10,18 @@ struct ImageCanvasView: View {
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
     @State private var lastPanOffset: CGSize = .zero
+
+    private var isRetouchBrushActive: Bool {
+        viewModel.activeTab == .beauty && viewModel.activeBeautySubTab == .retouch
+    }
+
+    private var isRemoveBrushActive: Bool {
+        viewModel.activeTab == .remove
+    }
+
+    private var isOverlayInteractionActive: Bool {
+        viewModel.activeTab == .crop || isRetouchBrushActive || isRemoveBrushActive
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -23,19 +36,24 @@ struct ImageCanvasView: View {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: fitFrame.width, height: fitFrame.height)
-                    .scaleEffect(viewModel.activeTab == .crop ? 1.0 : zoomScale)
-                    .offset(viewModel.activeTab == .crop ? .zero : panOffset)
+                    .scaleEffect(isOverlayInteractionActive ? 1.0 : zoomScale)
+                    .offset(isOverlayInteractionActive ? .zero : panOffset)
                     .position(x: fitFrame.midX, y: fitFrame.midY)
                     .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
-                    .gesture(zoomGesture, including: viewModel.activeTab == .crop ? .none : .all)
-                    .simultaneousGesture(panGesture, including: (viewModel.activeTab == .crop || zoomScale <= 1.01) ? .none : .all)
+                    .gesture(zoomGesture, including: isOverlayInteractionActive ? .none : .all)
+                    .simultaneousGesture(panGesture, including: (isOverlayInteractionActive || zoomScale <= 1.01) ? .none : .all)
+                    .simultaneousGesture(
+                        canvasCompareGesture,
+                        including: (isOverlayInteractionActive || !viewModel.editState.hasAnyEdits || zoomScale > 1.02) ? .none : .all
+                    )
                     .onTapGesture(count: 2) {
-                        guard viewModel.activeTab != .crop else { return }
+                        guard !isOverlayInteractionActive else { return }
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                             resetZoom()
                         }
                     }
 
+                // Crop overlay
                 if viewModel.activeTab == .crop {
                     CropOverlayView(
                         imageFrame: fitFrame,
@@ -43,6 +61,34 @@ struct ImageCanvasView: View {
                         aspectRatio: viewModel.editState.crop.aspectRatio
                     ) { newRect, isEditing in
                         viewModel.updateCropRect(newRect, isEditing: isEditing)
+                    }
+                }
+
+                // Brush overlay for 手画局部去瑕 (去瑕笔 / 保护笔)
+                if isRetouchBrushActive {
+                    BrushOverlayView(
+                        imageFrame: fitFrame,
+                        brushRadiusNormalized: CGFloat(viewModel.retouchBrushSize),
+                        strokeColor: viewModel.retouchBrushMode == .heal ? AppTheme.accent : Color.cyan,
+                        isProtect: viewModel.retouchBrushMode == .protect,
+                        showExistingStrokes: viewModel.retouchBrushMode == .protect,
+                        existingStrokes: viewModel.editState.retouchStrokes.filter(\.isProtect)
+                    ) { stroke in
+                        viewModel.commitRetouchStroke(stroke)
+                    }
+                }
+
+                // Brush overlay for 本地移除
+                if isRemoveBrushActive {
+                    BrushOverlayView(
+                        imageFrame: fitFrame,
+                        brushRadiusNormalized: CGFloat(viewModel.removeBrushSize),
+                        strokeColor: AppTheme.danger,
+                        isProtect: false,
+                        showExistingStrokes: false,
+                        existingStrokes: []
+                    ) { stroke in
+                        viewModel.commitRemovalStroke(stroke)
                     }
                 }
 
@@ -60,6 +106,7 @@ struct ImageCanvasView: View {
                         Spacer()
                     }
                     .transition(.opacity)
+                    .allowsHitTesting(false)
                 }
 
                 // Floating compare & mask indicator bar at bottom-right
@@ -82,8 +129,26 @@ struct ImageCanvasView: View {
                                         : Color.cyan.opacity(0.85)
                                 )
                                 .clipShape(Capsule())
+                            } else if isRetouchBrushActive {
+                                Text(viewModel.retouchBrushMode == .heal ? "涂抹瑕疵修复" : "涂抹保护细节")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background((viewModel.retouchBrushMode == .heal ? AppTheme.accent : Color.cyan).opacity(0.82))
+                                    .clipShape(Capsule())
+                            } else if isRemoveBrushActive {
+                                Text("涂抹需移除物体")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(AppTheme.danger.opacity(0.85))
+                                    .clipShape(Capsule())
                             }
+
                             Spacer()
+
                             if viewModel.editState.hasAnyEdits {
                                 compareHoldButton
                             }
@@ -94,8 +159,13 @@ struct ImageCanvasView: View {
                 }
             }
             .clipped()
-            .onChange(of: viewModel.activeTab) { newTab in
-                if newTab == .crop {
+            .onChange(of: viewModel.activeTab) { _ in
+                if isOverlayInteractionActive {
+                    resetZoom()
+                }
+            }
+            .onChange(of: viewModel.activeBeautySubTab) { _ in
+                if isOverlayInteractionActive {
                     resetZoom()
                 }
             }
@@ -106,7 +176,7 @@ struct ImageCanvasView: View {
         HStack(spacing: 4) {
             Image(systemName: "rectangle.split.2x1")
                 .font(.system(size: 13, weight: .medium))
-            Text("对比")
+            Text("按住对比")
                 .font(.system(size: 12, weight: .medium))
         }
         .foregroundColor(viewModel.isComparingOriginal ? .black : .white)
@@ -129,6 +199,25 @@ struct ImageCanvasView: View {
                     viewModel.isComparingOriginal = false
                 }
         )
+    }
+
+    private var canvasCompareGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                switch value {
+                case .second(true, _):
+                    if !viewModel.isComparingOriginal {
+                        viewModel.isComparingOriginal = true
+                        AppTheme.hapticLight()
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                viewModel.isComparingOriginal = false
+            }
     }
 
     private var zoomGesture: some Gesture {

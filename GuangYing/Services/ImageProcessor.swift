@@ -101,50 +101,92 @@ final class ImageProcessor {
         baseImage: UIImage,
         state: EditState,
         subjectMask: UIImage? = nil,
+        landmarks: PortraitLandmarks? = nil,
         showMaskOverlay: Bool = false,
         overlayTarget: MaskTarget = .subject,
         applyCrop: Bool = true
     ) -> UIImage? {
-        guard let ciBase = makeCIImage(from: baseImage) else { return nil }
+        // 0a. Local object removal (pull-push pyramid inpainting) when strokes exist
+        var workingBase = baseImage
+        if !state.removalStrokes.isEmpty {
+            if let inpainted = LocalInpaintProcessor.shared.inpaint(image: workingBase, strokes: state.removalStrokes) {
+                workingBase = inpainted
+            }
+        }
+
+        // 0b. Portrait slimming & reshaping (Vision landmark displacement warp with optional background protection)
+        if state.reshape.hasAnyWarp, let lm = landmarks, (lm.hasFace || lm.hasBody) {
+            if let warped = PortraitWarpProcessor.shared.applyWarp(
+                to: workingBase,
+                settings: state.reshape,
+                landmarks: lm,
+                subjectMask: subjectMask
+            ) {
+                workingBase = warped
+            }
+        }
+
+        guard let ciBase = makeCIImage(from: workingBase) else { return nil }
         let extent = ciBase.extent
         guard !extent.isEmpty else { return nil }
 
         var output = ciBase
 
-        // 1. Subject / background selective adjustments (in original un-cropped coordinates)
+        // 1. Local brush retouch (手画局部去瑕，支持保护笔)
+        if !state.retouchStrokes.isEmpty {
+            output = applyRetouchStrokes(to: output, strokes: state.retouchStrokes, baseExtent: extent)
+        }
+
+        // 2. Subject / background selective adjustments (in original un-cropped coordinates)
         if let maskImage = subjectMask, state.mask.hasAdjustments {
             if let maskCI = scaledMaskCIImage(from: maskImage, targetExtent: extent, invert: state.mask.invertMask) {
                 output = applySubjectMaskAdjustments(to: output, mask: maskCI, settings: state.mask)
             }
         }
 
-        // 2. Portrait beauty (skin-tone-aware edge-preserving 磨皮 & 美白)
+        // 3. Portrait beauty (skin-tone-aware edge-preserving 磨皮 & 美白)
         if !state.beauty.isDefault {
             output = applyBeauty(to: output, settings: state.beauty, baseExtent: extent)
         }
 
-        // 3. Basic adjustments (10 sliders)
+        // 4. Basic adjustments (10 sliders)
         if !state.adjustments.isDefault {
             output = applyBasicAdjustments(to: output, adjustments: state.adjustments, baseExtent: extent)
         }
 
-        // 4. Filter preset + intensity slider
-        if state.selectedFilterID != FilterPreset.originalID, state.filterIntensity > 0.001 {
+        // 5. Filter preset + intensity / glow / exposure sliders
+        let needsFilterStage = state.selectedFilterID != FilterPreset.originalID && state.filterIntensity > 0.001
+        let needsFilterExtras = state.filterGlow > 0.001 || abs(state.filterExposure) > 0.001
+        if needsFilterStage || needsFilterExtras {
             let preset = FilterPreset.preset(withID: state.selectedFilterID)
-            output = applyFilter(preset: preset, intensity: state.filterIntensity, to: output, baseExtent: extent)
+            output = applyFilter(
+                preset: preset,
+                intensity: state.filterIntensity,
+                extraGlow: state.filterGlow,
+                extraExposure: state.filterExposure,
+                to: output,
+                baseExtent: extent
+            )
         }
 
-        // 5. Optional mask visualization overlay
+        // 6. Lens blur (镜头模糊：主体清晰背景虚化)
+        if !state.lensBlur.isDefault, let maskImage = subjectMask {
+            if let maskCI = scaledMaskCIImage(from: maskImage, targetExtent: extent, invert: false) {
+                output = applyLensBlur(to: output, mask: maskCI, settings: state.lensBlur, baseExtent: extent)
+            }
+        }
+
+        // 7. Optional mask visualization overlay
         if showMaskOverlay, let maskImage = subjectMask {
             if let maskCI = scaledMaskCIImage(from: maskImage, targetExtent: extent, invert: state.mask.invertMask) {
                 output = compositeMaskOverlay(over: output, mask: maskCI, target: overlayTarget)
             }
         }
 
-        // 6. Geometry transforms: rotate 90°, flip, straighten
+        // 8. Geometry transforms: rotate 90°, flip, straighten
         output = applyGeometryTransforms(to: output, geometry: state.crop)
 
-        // 7. Normalized crop rect
+        // 9. Normalized crop rect
         if applyCrop {
             output = applyCropRect(to: output, normalizedRect: state.crop.normalizedRect)
         }
@@ -153,10 +195,25 @@ final class ImageProcessor {
     }
 
     /// Lightweight filter-only render used for filter thumbnails and batch previews.
-    func renderFilterOnly(baseImage: UIImage, preset: FilterPreset, intensity: Double) -> UIImage? {
+    func renderFilterOnly(
+        baseImage: UIImage,
+        preset: FilterPreset,
+        intensity: Double,
+        extraGlow: Double = 0.0,
+        extraExposure: Double = 0.0
+    ) -> UIImage? {
         guard let ciBase = makeCIImage(from: baseImage) else { return nil }
-        guard !preset.isOriginal, intensity > 0.001 else { return baseImage }
-        let output = applyFilter(preset: preset, intensity: intensity, to: ciBase, baseExtent: ciBase.extent)
+        let needsFilter = !preset.isOriginal && intensity > 0.001
+        let needsExtras = extraGlow > 0.001 || abs(extraExposure) > 0.001
+        guard needsFilter || needsExtras else { return baseImage }
+        let output = applyFilter(
+            preset: preset,
+            intensity: intensity,
+            extraGlow: extraGlow,
+            extraExposure: extraExposure,
+            to: ciBase,
+            baseExtent: ciBase.extent
+        )
         return renderToUIImage(output)
     }
 
@@ -410,55 +467,171 @@ final class ImageProcessor {
         return current.cropped(to: baseExtent)
     }
 
-    // MARK: - Stage 4: Filter Preset (3D LUT + finishing effects + intensity dissolve)
+    // MARK: - Stage 4: Filter Preset (3D LUT + finishing effects + intensity / glow / exposure)
 
-    private func applyFilter(preset: FilterPreset, intensity: Double, to image: CIImage, baseExtent: CGRect) -> CIImage {
+    private func applyFilter(
+        preset: FilterPreset,
+        intensity: Double,
+        extraGlow: Double,
+        extraExposure: Double,
+        to image: CIImage,
+        baseExtent: CGRect
+    ) -> CIImage {
         let clampedIntensity = min(1.0, max(0.0, intensity))
-        guard !preset.isOriginal, clampedIntensity > 0.001 else { return image }
+        var result = image
 
-        let cubeData = cubeGenerator.cubeData(for: preset)
-        let dim = cubeGenerator.filterCubeDimension
+        if !preset.isOriginal, clampedIntensity > 0.001 {
+            let cubeData = cubeGenerator.cubeData(for: preset)
+            let dim = cubeGenerator.filterCubeDimension
 
-        guard var graded = CIFilter(name: "CIColorCubeWithColorSpace", parameters: [
-            kCIInputImageKey: image,
-            "inputCubeDimension": dim,
-            "inputCubeData": cubeData,
-            "inputColorSpace": workingColorSpace
-        ])?.outputImage?.cropped(to: baseExtent) else {
-            return image
+            if var graded = CIFilter(name: "CIColorCubeWithColorSpace", parameters: [
+                kCIInputImageKey: image,
+                "inputCubeDimension": dim,
+                "inputCubeData": cubeData,
+                "inputColorSpace": workingColorSpace
+            ])?.outputImage?.cropped(to: baseExtent) {
+                let recipe = preset.recipe
+
+                if recipe.glow > 0.001 {
+                    let radius = max(3.0, min(baseExtent.width, baseExtent.height) * 0.018)
+                    let bloom = graded
+                        .clampedToExtent()
+                        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                        .cropped(to: baseExtent)
+                    let screen = bloom.applyingFilter("CIScreenBlendMode", parameters: [
+                        kCIInputBackgroundImageKey: graded
+                    ]).cropped(to: baseExtent)
+                    graded = dissolve(from: graded, to: screen, amount: Double(recipe.glow), extent: baseExtent)
+                }
+
+                if recipe.sharpen > 0.001 {
+                    graded = applySharpen(graded, amount: Double(recipe.sharpen), baseExtent: baseExtent)
+                }
+
+                if recipe.grain > 0.001 {
+                    graded = applyGrain(graded, amount: Double(recipe.grain), baseExtent: baseExtent)
+                }
+
+                if recipe.vignette > 0.001 {
+                    graded = applyVignette(graded, amount: Double(recipe.vignette))
+                }
+
+                if clampedIntensity >= 0.999 {
+                    result = graded.cropped(to: baseExtent)
+                } else {
+                    result = dissolve(from: image, to: graded, amount: clampedIntensity, extent: baseExtent)
+                }
+            }
         }
 
-        let recipe = preset.recipe
+        // User-controlled filter exposure slider (-1.5 ... +1.5 EV)
+        if abs(extraExposure) > 0.001 {
+            result = applyExposure(result, ev: extraExposure).cropped(to: baseExtent)
+        }
 
-        // Subtle airy glow (dreamy bloom for portrait/polaroid presets)
-        if recipe.glow > 0.001 {
-            let radius = max(3.0, min(baseExtent.width, baseExtent.height) * 0.018)
-            let bloom = graded
+        // User-controlled filter glow slider (soft dreamy bloom)
+        if extraGlow > 0.001 {
+            let g = min(1.0, max(0.0, extraGlow))
+            let radius = max(4.0, min(baseExtent.width, baseExtent.height) * (0.014 + g * 0.022))
+            let bloom = result
                 .clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
                 .cropped(to: baseExtent)
             let screen = bloom.applyingFilter("CIScreenBlendMode", parameters: [
-                kCIInputBackgroundImageKey: graded
+                kCIInputBackgroundImageKey: result
             ]).cropped(to: baseExtent)
-            graded = dissolve(from: graded, to: screen, amount: Double(recipe.glow), extent: baseExtent)
+            result = dissolve(from: result, to: screen, amount: g * 0.62, extent: baseExtent)
         }
 
-        if recipe.sharpen > 0.001 {
-            graded = applySharpen(graded, amount: Double(recipe.sharpen), baseExtent: baseExtent)
+        return result.cropped(to: baseExtent)
+    }
+
+    // MARK: - Local Brush Retouch (手画局部去瑕 + 保护笔)
+
+    private func applyRetouchStrokes(
+        to image: CIImage,
+        strokes: [NormalizedBrushStroke],
+        baseExtent: CGRect
+    ) -> CIImage {
+        guard strokes.contains(where: { !$0.isProtect }) else { return image }
+        guard let maskUI = LocalInpaintProcessor.shared.rasterizeMask(
+            strokes: strokes,
+            size: baseExtent.size,
+            respectProtectStrokes: true
+        ), let maskCI = makeCIImage(from: maskUI) else {
+            return image
         }
 
-        if recipe.grain > 0.001 {
-            graded = applyGrain(graded, amount: Double(recipe.grain), baseExtent: baseExtent)
+        let minDim = max(1, min(baseExtent.width, baseExtent.height))
+        let feather = max(2.0, minDim * 0.008)
+        let softMask = maskCI
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: feather])
+            .cropped(to: baseExtent)
+
+        // Multi-stage gentle blemish healing: median removes tiny spots/bumps, noise reduction + soft blur evens tone
+        let smoothRadius = max(2.0, minDim * 0.009)
+        let healed = image
+            .applyingFilter("CIMedianFilter")
+            .applyingFilter("CINoiseReduction", parameters: [
+                "inputNoiseLevel": 0.045,
+                "inputSharpness": 0.15
+            ])
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: smoothRadius])
+            .cropped(to: baseExtent)
+
+        return CIFilter(name: "CIBlendWithMask", parameters: [
+            kCIInputImageKey: healed,
+            kCIInputBackgroundImageKey: image,
+            kCIInputMaskImageKey: softMask
+        ])?.outputImage?.cropped(to: baseExtent) ?? image
+    }
+
+    // MARK: - Lens Blur (镜头模糊：主体清晰、背景圆形光斑虚化)
+
+    private func applyLensBlur(
+        to image: CIImage,
+        mask subjectMask: CIImage,
+        settings: LensBlurSettings,
+        baseExtent: CGRect
+    ) -> CIImage {
+        let strength = min(1.0, max(0.0, settings.intensity))
+        guard strength > 0.001 else { return image }
+
+        let minDim = max(1, min(baseExtent.width, baseExtent.height))
+        let discRadius = max(2.0, minDim * (0.008 + strength * 0.036))
+
+        // Subtle highlight lift before disc blur creates creamy specular bokeh dots
+        var backgroundSource = image
+        if settings.bokehBoost > 0.001 {
+            let boost = settings.bokehBoost * 0.22
+            backgroundSource = image.applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(x: 0.0, y: 0.0),
+                "inputPoint1": CIVector(x: 0.25, y: 0.25),
+                "inputPoint2": CIVector(x: 0.50, y: 0.50),
+                "inputPoint3": CIVector(x: 0.78, y: min(0.99, 0.78 + boost)),
+                "inputPoint4": CIVector(x: 1.0, y: 1.0)
+            ]).cropped(to: baseExtent)
         }
 
-        if recipe.vignette > 0.001 {
-            graded = applyVignette(graded, amount: Double(recipe.vignette))
-        }
+        let blurredBackground = backgroundSource
+            .clampedToExtent()
+            .applyingFilter("CIDiscBlur", parameters: [kCIInputRadiusKey: discRadius])
+            .cropped(to: baseExtent)
 
-        if clampedIntensity >= 0.999 {
-            return graded.cropped(to: baseExtent)
-        }
-        return dissolve(from: image, to: graded, amount: clampedIntensity, extent: baseExtent)
+        let feather = max(2.0, minDim * 0.007)
+        let featheredSubjectMask = subjectMask
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: feather])
+            .cropped(to: baseExtent)
+
+        // Subject stays sharp (`inputImage`), background gets optical bokeh (`inputBackgroundImage`)
+        return CIFilter(name: "CIBlendWithMask", parameters: [
+            kCIInputImageKey: image,
+            kCIInputBackgroundImageKey: blurredBackground,
+            kCIInputMaskImageKey: featheredSubjectMask
+        ])?.outputImage?.cropped(to: baseExtent) ?? image
     }
 
     // MARK: - Stage 6 & 7: Rotate, Flip, Straighten & Crop

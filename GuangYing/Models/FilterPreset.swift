@@ -3,6 +3,7 @@ import Foundation
 // MARK: - Filter Categories
 
 enum FilterCategory: String, CaseIterable, Identifiable {
+    case favorites
     case film
     case landscape
     case portrait
@@ -12,6 +13,7 @@ enum FilterCategory: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .favorites: return "收藏"
         case .film: return "胶片"
         case .landscape: return "风景"
         case .portrait: return "人像"
@@ -636,8 +638,8 @@ struct FilterPreset: Identifiable, Equatable {
                 warmth: -0.03,
                 shadowTint: RGBColor(r: -0.01, g: 0.0, b: 0.03),
                 highlightTint: RGBColor(r: 0.02, g: 0.02, b: 0.01),
-                vignette: 0.14,
-                sharpen: 0.18
+                sharpen: 0.18,
+                vignette: 0.14
             )
         )
     ]
@@ -679,8 +681,8 @@ struct FilterPreset: Identifiable, Equatable {
                 tint: 0.14,
                 shadowTint: RGBColor(r: 0.06, g: -0.04, b: 0.13),
                 highlightTint: RGBColor(r: -0.08, g: 0.10, b: 0.12),
-                vignette: 0.28,
-                sharpen: 0.22
+                sharpen: 0.22,
+                vignette: 0.28
             )
         ),
         FilterPreset(
@@ -756,8 +758,8 @@ struct FilterPreset: Identifiable, Equatable {
                 tint: -0.04,
                 shadowTint: RGBColor(r: -0.07, g: 0.04, b: 0.07),
                 highlightTint: RGBColor(r: 0.02, g: 0.05, b: 0.06),
-                vignette: 0.26,
-                sharpen: 0.32
+                sharpen: 0.32,
+                vignette: 0.26
             )
         ),
         FilterPreset(

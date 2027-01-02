@@ -8,6 +8,8 @@ enum EditorTab: String, CaseIterable, Identifiable {
     case adjust
     case crop
     case beauty
+    case lensBlur
+    case remove
     case mask
 
     var id: String { rawValue }
@@ -18,6 +20,8 @@ enum EditorTab: String, CaseIterable, Identifiable {
         case .adjust: return "调整"
         case .crop: return "裁剪"
         case .beauty: return "美颜"
+        case .lensBlur: return "虚化"
+        case .remove: return "移除"
         case .mask: return "主体"
         }
     }
@@ -28,7 +32,41 @@ enum EditorTab: String, CaseIterable, Identifiable {
         case .adjust: return "slider.horizontal.3"
         case .crop: return "crop.rotate"
         case .beauty: return "sparkles"
+        case .lensBlur: return "camera.aperture"
+        case .remove: return "bandage"
         case .mask: return "person.and.background.dotted"
+        }
+    }
+}
+
+// MARK: - Beauty Sub-Tabs
+
+enum BeautySubTab: String, CaseIterable, Identifiable {
+    case skin
+    case slim
+    case faceReshape
+    case bodyShape
+    case retouch
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .skin: return "美颜"
+        case .slim: return "瘦脸瘦身"
+        case .faceReshape: return "面部重塑"
+        case .bodyShape: return "身材塑形"
+        case .retouch: return "局部去瑕"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .skin: return "sparkle"
+        case .slim: return "figure.stand"
+        case .faceReshape: return "face.smiling"
+        case .bodyShape: return "figure.arms.open"
+        case .retouch: return "paintbrush.pointed"
         }
     }
 }
@@ -153,6 +191,35 @@ struct BasicAdjustments: Equatable {
     }
 }
 
+// MARK: - Quick Enhance Actions
+
+enum QuickActionType: String, CaseIterable, Identifiable {
+    case autoExposure
+    case autoWhiteBalance
+    case autoDehaze
+    case lightBeauty
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .autoExposure: return "自动曝光"
+        case .autoWhiteBalance: return "白平衡"
+        case .autoDehaze: return "去雾"
+        case .lightBeauty: return "轻度美颜"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .autoExposure: return "sun.max.trianglebadge.exclamationmark"
+        case .autoWhiteBalance: return "dial.medium"
+        case .autoDehaze: return "aqi.low"
+        case .lightBeauty: return "wand.and.stars"
+        }
+    }
+}
+
 // MARK: - Portrait Beauty
 
 enum BeautyParameter: String, CaseIterable, Identifiable {
@@ -182,6 +249,108 @@ struct BeautySettings: Equatable {
 
     var isDefault: Bool {
         smoothing < 0.001 && whitening < 0.001
+    }
+}
+
+// MARK: - Portrait Slim / Face Reshape / Body Shape
+
+struct ReshapeSettings: Equatable {
+    // 自动模式：瘦脸瘦身 (0.0 ... 1.0, 轻柔自然)
+    var faceSlim: Double = 0.0
+    var legSlim: Double = 0.0
+    var waistSlim: Double = 0.0
+    var armSlim: Double = 0.0
+
+    // 面部重塑基础版 (-1.0 ... 1.0)
+    var faceWidth: Double = 0.0   // 负值收窄，正值加宽
+    var chinLength: Double = 0.0  // 负值缩短，正值微拉长微收尖
+
+    // 身材塑形基础版 (-1.0 ... 1.0)
+    var waistShape: Double = 0.0  // 负值放松，正值收腰
+    var legShape: Double = 0.0    // 负值放松，正值修饰纤细
+
+    // 背景保护开关（启用时使用主体蒙版限制变形仅作用在人物内）
+    var protectBackground: Bool = true
+
+    var hasAnyWarp: Bool {
+        faceSlim > 0.001 ||
+        legSlim > 0.001 ||
+        waistSlim > 0.001 ||
+        armSlim > 0.001 ||
+        abs(faceWidth) > 0.001 ||
+        abs(chinLength) > 0.001 ||
+        abs(waistShape) > 0.001 ||
+        abs(legShape) > 0.001
+    }
+
+    var needsFaceDetection: Bool {
+        faceSlim > 0.001 || abs(faceWidth) > 0.001 || abs(chinLength) > 0.001
+    }
+
+    var needsBodyDetection: Bool {
+        legSlim > 0.001 || waistSlim > 0.001 || armSlim > 0.001 || abs(waistShape) > 0.001 || abs(legShape) > 0.001
+    }
+
+    mutating func resetWarpValues() {
+        faceSlim = 0
+        legSlim = 0
+        waistSlim = 0
+        armSlim = 0
+        faceWidth = 0
+        chinLength = 0
+        waistShape = 0
+        legShape = 0
+    }
+}
+
+// MARK: - Brush Strokes (局部去瑕 & 本地移除)
+
+enum RetouchBrushMode: String, CaseIterable, Identifiable {
+    case heal
+    case protect
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .heal: return "去瑕笔"
+        case .protect: return "保护笔"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .heal: return "wand.and.rays"
+        case .protect: return "shield.lefthalf.filled"
+        }
+    }
+}
+
+struct NormalizedBrushStroke: Equatable, Identifiable {
+    let id: UUID
+    /// Normalized points in `[0, 1]^2` relative to the orientation-normalized base image (top-left origin).
+    var points: [CGPoint]
+    /// Radius normalized relative to `min(imageWidth, imageHeight)`.
+    var radius: CGFloat
+    /// Used by retouch strokes (`true` = protect mask, `false` = heal/remove mask).
+    var isProtect: Bool
+
+    init(id: UUID = UUID(), points: [CGPoint], radius: CGFloat, isProtect: Bool = false) {
+        self.id = id
+        self.points = points
+        self.radius = radius
+        self.isProtect = isProtect
+    }
+}
+
+// MARK: - Lens Blur (镜头模糊)
+
+struct LensBlurSettings: Equatable {
+    var intensity: Double = 0.0   // 0.0 ... 1.0
+    var bokehBoost: Double = 0.25 // 0.0 ... 1.0
+
+    var isDefault: Bool {
+        intensity < 0.001
     }
 }
 
@@ -293,11 +462,9 @@ struct CropGeometry: Equatable {
         }
         let imageRatio = imageSize.width / imageSize.height
         if targetRatio > imageRatio {
-            // Crop height
             let h = min(1.0, imageRatio / targetRatio)
             return CGRect(x: 0, y: (1.0 - h) * 0.5, width: 1.0, height: h)
         } else {
-            // Crop width
             let w = min(1.0, targetRatio / imageRatio)
             return CGRect(x: (1.0 - w) * 0.5, y: 0, width: w, height: 1.0)
         }
@@ -309,15 +476,27 @@ struct CropGeometry: Equatable {
 struct EditState: Equatable {
     var selectedFilterID: String = FilterPreset.originalID
     var filterIntensity: Double = 0.85
+    var filterGlow: Double = 0.0          // 0.0 ... 1.0 (滤镜发光)
+    var filterExposure: Double = 0.0      // -1.5 ... 1.5 EV (滤镜曝光)
     var adjustments: BasicAdjustments = BasicAdjustments()
     var beauty: BeautySettings = BeautySettings()
+    var reshape: ReshapeSettings = ReshapeSettings()
+    var retouchStrokes: [NormalizedBrushStroke] = []
+    var removalStrokes: [NormalizedBrushStroke] = []
+    var lensBlur: LensBlurSettings = LensBlurSettings()
     var mask: MaskAdjustments = MaskAdjustments()
     var crop: CropGeometry = CropGeometry()
 
     var hasAnyEdits: Bool {
         selectedFilterID != FilterPreset.originalID ||
+        filterGlow > 0.001 ||
+        abs(filterExposure) > 0.001 ||
         !adjustments.isDefault ||
         !beauty.isDefault ||
+        reshape.hasAnyWarp ||
+        !retouchStrokes.isEmpty ||
+        !removalStrokes.isEmpty ||
+        !lensBlur.isDefault ||
         mask.hasAdjustments ||
         !crop.isDefault
     }

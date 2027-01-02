@@ -41,10 +41,19 @@ struct EditorView: View {
                                     activeCategory: $viewModel.activeFilterCategory,
                                     selectedFilterID: viewModel.editState.selectedFilterID,
                                     intensity: viewModel.editState.filterIntensity,
+                                    glow: viewModel.editState.filterGlow,
+                                    exposure: viewModel.editState.filterExposure,
+                                    showExtraSliders: true,
                                     thumbnails: viewModel.filterThumbnails,
                                     onSelectPreset: { viewModel.selectFilter($0) },
                                     onIntensityChanged: { value, editing in
                                         viewModel.setFilterIntensity(value, isEditing: editing)
+                                    },
+                                    onGlowChanged: { value, editing in
+                                        viewModel.setFilterGlow(value, isEditing: editing)
+                                    },
+                                    onExposureChanged: { value, editing in
+                                        viewModel.setFilterExposure(value, isEditing: editing)
                                     }
                                 )
                             case .adjust:
@@ -53,6 +62,10 @@ struct EditorView: View {
                                 CropPanelView(viewModel: viewModel)
                             case .beauty:
                                 BeautyPanelView(viewModel: viewModel)
+                            case .lensBlur:
+                                LensBlurPanelView(viewModel: viewModel)
+                            case .remove:
+                                RemovePanelView(viewModel: viewModel)
                             case .mask:
                                 MaskPanelView(viewModel: viewModel)
                             }
@@ -213,35 +226,39 @@ struct EditorView: View {
         .background(AppTheme.background)
     }
 
-    // MARK: - Bottom Tab Bar
+    // MARK: - Bottom Tab Bar (Scrollable 7 tools)
 
     private var bottomTabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(EditorTab.allCases) { tab in
-                let isSelected = viewModel.activeTab == tab
-                Button {
-                    viewModel.selectTab(tab)
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                        Text(tab.title)
-                            .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                    }
-                    .foregroundColor(isSelected ? AppTheme.accent : AppTheme.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .overlay(alignment: .top) {
-                        if isSelected {
-                            Capsule()
-                                .fill(AppTheme.accent)
-                                .frame(width: 24, height: 2.5)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(EditorTab.allCases) { tab in
+                    let isSelected = viewModel.activeTab == tab
+                    Button {
+                        viewModel.selectTab(tab)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: tab.iconName)
+                                .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
+                            Text(tab.title)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                .lineLimit(1)
                         }
+                        .foregroundColor(isSelected ? AppTheme.accent : AppTheme.textSecondary)
+                        .frame(minWidth: 56)
+                        .padding(.vertical, 10)
+                        .overlay(alignment: .top) {
+                            if isSelected {
+                                Capsule()
+                                    .fill(AppTheme.accent)
+                                    .frame(width: 24, height: 2.5)
+                            }
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 8)
         }
-        .padding(.horizontal, 6)
     }
 }

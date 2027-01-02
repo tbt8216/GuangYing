@@ -7,9 +7,42 @@ struct AdjustPanelView: View {
         let active = viewModel.activeAdjustment
         let currentValue = viewModel.editState.adjustments[active]
 
-        VStack(spacing: 16) {
+        VStack(spacing: 12) {
+            // Lightroom-style 快速操作 one-tap bar (自动曝光 / 白平衡 / 去雾 / 轻度美颜)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Text("快速操作")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(AppTheme.textTertiary)
+                        .padding(.trailing, 2)
+
+                    ForEach(QuickActionType.allCases) { action in
+                        Button {
+                            viewModel.applyQuickAction(action)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: action.iconName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(action.title)
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .foregroundColor(AppTheme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.accentSoft)
+                            .overlay(
+                                Capsule().stroke(AppTheme.accent.opacity(0.35), lineWidth: 0.7)
+                            )
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+
             // Active adjustment slider + quick reset
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 HStack {
                     Label(active.title, systemImage: active.iconName)
                         .font(.system(size: 13, weight: .semibold))
