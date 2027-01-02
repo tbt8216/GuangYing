@@ -1,15 +1,21 @@
 import SwiftUI
 import UIKit
 
-/// Main canvas displaying the rendered photo with pinch-to-zoom, press-and-hold original compare,
-/// crop overlay, and brush overlays for 局部去瑕 and 本地移除.
+/// Main canvas displaying the rendered photo with reliable UIKit multi-touch pinch-to-zoom & pan
+/// on ALL editing tabs (including 局部去瑕 and 本地移除), press-and-hold original compare,
+/// crop overlay, and accurate brush coordinate mapping even when zoomed in.
 struct ImageCanvasView: View {
     @ObservedObject var viewModel: EditorViewModel
 
     @State private var zoomScale: CGFloat = 1.0
-    @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
-    @State private var lastPanOffset: CGSize = .zero
+
+    // Active brush stroke state (normalized [0, 1]^2 points + current display cursor)
+    @State private var currentStrokePoints: [CGPoint] = []
+    @State private var brushCursorLocation: CGPoint?
+
+    private let minZoom: CGFloat = 1.0
+    private let maxZoom: CGFloat = 5.0
 
     private var isRetouchBrushActive: Bool {
         viewModel.activeTab == .beauty && viewModel.activeBeautySubTab == .retouch
@@ -19,8 +25,21 @@ struct ImageCanvasView: View {
         viewModel.activeTab == .remove
     }
 
-    private var isOverlayInteractionActive: Bool {
-        viewModel.activeTab == .crop || isRetouchBrushActive || isRemoveBrushActive
+    private var isBrushActive: Bool {
+        isRetouchBrushActive || isRemoveBrushActive
+    }
+
+    private var isCropActive: Bool {
+        viewModel.activeTab == .crop
+    }
+
+    private var activeBrushRadius: CGFloat {
+        isRemoveBrushActive ? CGFloat(viewModel.removeBrushSize) : CGFloat(viewModel.retouchBrushSize)
+    }
+
+    private var activeBrushColor: Color {
+        if isRemoveBrushActive { return AppTheme.danger }
+        return viewModel.retouchBrushMode == .heal ? AppTheme.accent : Color.cyan
     }
 
     var body: some View {
@@ -32,63 +51,131 @@ struct ImageCanvasView: View {
             ZStack {
                 AppTheme.background
 
+                // Rendered photo with zoom + pan transform
                 Image(uiImage: image)
                     .resizable()
                     .interpolation(.high)
                     .frame(width: fitFrame.width, height: fitFrame.height)
-                    .scaleEffect(isOverlayInteractionActive ? 1.0 : zoomScale)
-                    .offset(isOverlayInteractionActive ? .zero : panOffset)
+                    .scaleEffect(isCropActive ? 1.0 : zoomScale)
+                    .offset(isCropActive ? .zero : panOffset)
                     .position(x: fitFrame.midX, y: fitFrame.midY)
                     .shadow(color: .black.opacity(0.45), radius: 14, x: 0, y: 6)
-                    .gesture(zoomGesture, including: isOverlayInteractionActive ? .none : .all)
-                    .simultaneousGesture(panGesture, including: (isOverlayInteractionActive || zoomScale <= 1.01) ? .none : .all)
-                    .simultaneousGesture(
-                        canvasCompareGesture,
-                        including: (isOverlayInteractionActive || !viewModel.editState.hasAnyEdits || zoomScale > 1.02) ? .none : .all
+
+                // Visual brush stroke overlay (rendered with exact same zoom + pan transform)
+                if isBrushActive {
+                    BrushOverlayView(
+                        imageFrame: fitFrame,
+                        zoomScale: zoomScale,
+                        panOffset: panOffset,
+                        brushRadiusNormalized: activeBrushRadius,
+                        strokeColor: activeBrushColor,
+                        showExistingStrokes: isRetouchBrushActive && viewModel.retouchBrushMode == .protect,
+                        existingStrokes: viewModel.editState.retouchStrokes.filter(\.isProtect),
+                        currentPoints: currentStrokePoints,
+                        cursorLocation: brushCursorLocation
                     )
-                    .onTapGesture(count: 2) {
-                        guard !isOverlayInteractionActive else { return }
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                            resetZoom()
+                }
+
+                // Multi-touch interaction layer (active on all non-crop tabs)
+                if !isCropActive {
+                    CanvasTouchOverlay(
+                        isBrushMode: isBrushActive,
+                        isCompareEnabled: viewModel.editState.hasAnyEdits,
+                        onPinchChanged: { deltaScale, centroid in
+                            handlePinchChanged(delta: deltaScale, centroid: centroid, fitFrame: fitFrame)
+                        },
+                        onPinchEnded: {
+                            if zoomScale < 1.05 {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    resetZoom()
+                                }
+                            } else {
+                                clampPan(fitFrame: fitFrame)
+                            }
+                        },
+                        onPanChanged: { delta in
+                            guard zoomScale > 1.01 else { return }
+                            panOffset = CGSize(
+                                width: panOffset.width + delta.width,
+                                height: panOffset.height + delta.height
+                            )
+                            clampPan(fitFrame: fitFrame)
+                        },
+                        onDoubleTap: { tapPoint in
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                                if zoomScale > 1.15 {
+                                    resetZoom()
+                                } else {
+                                    let targetZoom: CGFloat = 2.5
+                                    let center = CGPoint(x: fitFrame.midX, y: fitFrame.midY)
+                                    panOffset = CGSize(
+                                        width: (center.x - tapPoint.x) * (targetZoom - 1.0),
+                                        height: (center.y - tapPoint.y) * (targetZoom - 1.0)
+                                    )
+                                    zoomScale = targetZoom
+                                    clampPan(fitFrame: fitFrame)
+                                }
+                            }
+                        },
+                        onLongPressChanged: { isPressing in
+                            if isPressing {
+                                if !viewModel.isComparingOriginal {
+                                    viewModel.isComparingOriginal = true
+                                    AppTheme.hapticLight()
+                                }
+                            } else {
+                                viewModel.isComparingOriginal = false
+                            }
+                        },
+                        onBrushBegan: { pt in
+                            let clamped = clampToDisplayedImage(pt, fitFrame: fitFrame)
+                            brushCursorLocation = clamped
+                            currentStrokePoints = [normalizedPoint(from: clamped, fitFrame: fitFrame)]
+                        },
+                        onBrushMoved: { pt in
+                            let clamped = clampToDisplayedImage(pt, fitFrame: fitFrame)
+                            brushCursorLocation = clamped
+                            let norm = normalizedPoint(from: clamped, fitFrame: fitFrame)
+                            if let last = currentStrokePoints.last {
+                                if hypot(norm.x - last.x, norm.y - last.y) > 0.004 {
+                                    currentStrokePoints.append(norm)
+                                }
+                            } else {
+                                currentStrokePoints.append(norm)
+                            }
+                        },
+                        onBrushEnded: {
+                            brushCursorLocation = nil
+                            let points = currentStrokePoints
+                            currentStrokePoints = []
+                            guard !points.isEmpty else { return }
+                            let stroke = NormalizedBrushStroke(
+                                points: points,
+                                radius: activeBrushRadius,
+                                isProtect: isRetouchBrushActive && viewModel.retouchBrushMode == .protect
+                            )
+                            if isRemoveBrushActive {
+                                viewModel.commitRemovalStroke(stroke)
+                            } else if isRetouchBrushActive {
+                                viewModel.commitRetouchStroke(stroke)
+                            }
+                        },
+                        onBrushCancelled: {
+                            brushCursorLocation = nil
+                            currentStrokePoints = []
                         }
-                    }
+                    )
+                    .frame(width: containerSize.width, height: containerSize.height)
+                }
 
                 // Crop overlay
-                if viewModel.activeTab == .crop {
+                if isCropActive {
                     CropOverlayView(
                         imageFrame: fitFrame,
                         cropRect: viewModel.editState.crop.normalizedRect,
                         aspectRatio: viewModel.editState.crop.aspectRatio
                     ) { newRect, isEditing in
                         viewModel.updateCropRect(newRect, isEditing: isEditing)
-                    }
-                }
-
-                // Brush overlay for 手画局部去瑕 (去瑕笔 / 保护笔)
-                if isRetouchBrushActive {
-                    BrushOverlayView(
-                        imageFrame: fitFrame,
-                        brushRadiusNormalized: CGFloat(viewModel.retouchBrushSize),
-                        strokeColor: viewModel.retouchBrushMode == .heal ? AppTheme.accent : Color.cyan,
-                        isProtect: viewModel.retouchBrushMode == .protect,
-                        showExistingStrokes: viewModel.retouchBrushMode == .protect,
-                        existingStrokes: viewModel.editState.retouchStrokes.filter(\.isProtect)
-                    ) { stroke in
-                        viewModel.commitRetouchStroke(stroke)
-                    }
-                }
-
-                // Brush overlay for 本地移除
-                if isRemoveBrushActive {
-                    BrushOverlayView(
-                        imageFrame: fitFrame,
-                        brushRadiusNormalized: CGFloat(viewModel.removeBrushSize),
-                        strokeColor: AppTheme.danger,
-                        isProtect: false,
-                        showExistingStrokes: false,
-                        existingStrokes: []
-                    ) { stroke in
-                        viewModel.commitRemovalStroke(stroke)
                     }
                 }
 
@@ -109,11 +196,11 @@ struct ImageCanvasView: View {
                     .allowsHitTesting(false)
                 }
 
-                // Floating compare & mask indicator bar at bottom-right
-                if viewModel.activeTab != .crop {
+                // Floating zoom reset chip (when zoomed) + mode hint + compare hold button
+                if !isCropActive {
                     VStack {
                         Spacer()
-                        HStack {
+                        HStack(spacing: 8) {
                             if viewModel.activeTab == .mask && viewModel.subjectMask != nil && viewModel.showMaskOverlay {
                                 Label(
                                     viewModel.activeMaskTarget == .subject ? "主体蒙版" : "背景蒙版",
@@ -130,7 +217,7 @@ struct ImageCanvasView: View {
                                 )
                                 .clipShape(Capsule())
                             } else if isRetouchBrushActive {
-                                Text(viewModel.retouchBrushMode == .heal ? "涂抹瑕疵修复" : "涂抹保护细节")
+                                Text(viewModel.retouchBrushMode == .heal ? "单指涂抹修复 · 双指缩放" : "单指保护细节 · 双指缩放")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 10)
@@ -138,13 +225,32 @@ struct ImageCanvasView: View {
                                     .background((viewModel.retouchBrushMode == .heal ? AppTheme.accent : Color.cyan).opacity(0.82))
                                     .clipShape(Capsule())
                             } else if isRemoveBrushActive {
-                                Text("涂抹需移除物体")
+                                Text("单指涂抹移除 · 双指缩放")
                                     .font(.system(size: 11, weight: .semibold))
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 6)
                                     .background(AppTheme.danger.opacity(0.85))
                                     .clipShape(Capsule())
+                            }
+
+                            if zoomScale > 1.05 {
+                                Button {
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                        resetZoom()
+                                    }
+                                    AppTheme.hapticLight()
+                                } label: {
+                                    Text(String(format: "%.1fx", zoomScale))
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 6)
+                                        .background(AppTheme.surface.opacity(0.88))
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.6))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
 
                             Spacer()
@@ -159,15 +265,16 @@ struct ImageCanvasView: View {
                 }
             }
             .clipped()
-            .onChange(of: viewModel.activeTab) { _ in
-                if isOverlayInteractionActive {
+            .onChange(of: viewModel.activeTab) { newTab in
+                currentStrokePoints = []
+                brushCursorLocation = nil
+                if newTab == .crop {
                     resetZoom()
                 }
             }
             .onChange(of: viewModel.activeBeautySubTab) { _ in
-                if isOverlayInteractionActive {
-                    resetZoom()
-                }
+                currentStrokePoints = []
+                brushCursorLocation = nil
             }
         }
     }
@@ -187,6 +294,7 @@ struct ImageCanvasView: View {
             Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.6)
         )
         .clipShape(Capsule())
+        .contentShape(Capsule())
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in
@@ -201,64 +309,64 @@ struct ImageCanvasView: View {
         )
     }
 
-    private var canvasCompareGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.25)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                switch value {
-                case .second(true, _):
-                    if !viewModel.isComparingOriginal {
-                        viewModel.isComparingOriginal = true
-                        AppTheme.hapticLight()
-                    }
-                default:
-                    break
-                }
-            }
-            .onEnded { _ in
-                viewModel.isComparingOriginal = false
-            }
+    // MARK: - Zoom / Pan / Coordinate Mapping Helpers
+
+    private func handlePinchChanged(delta: CGFloat, centroid: CGPoint, fitFrame: CGRect) {
+        let oldScale = zoomScale
+        let newScale = min(maxZoom, max(minZoom, oldScale * delta))
+        let ratio = newScale / max(0.001, oldScale)
+
+        // Keep the point under the user's fingers stationary while zooming
+        let center = CGPoint(x: fitFrame.midX, y: fitFrame.midY)
+        let vecX = centroid.x - center.x - panOffset.width
+        let vecY = centroid.y - center.y - panOffset.height
+
+        panOffset = CGSize(
+            width: panOffset.width - vecX * (ratio - 1.0),
+            height: panOffset.height - vecY * (ratio - 1.0)
+        )
+        zoomScale = newScale
+        clampPan(fitFrame: fitFrame)
     }
 
-    private var zoomGesture: some Gesture {
-        MagnificationGesture()
-            .onChanged { value in
-                let next = min(4.0, max(1.0, lastZoomScale * value))
-                zoomScale = next
-                if next <= 1.01 {
-                    panOffset = .zero
-                    lastPanOffset = .zero
-                }
-            }
-            .onEnded { _ in
-                if zoomScale < 1.05 {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                        resetZoom()
-                    }
-                } else {
-                    lastZoomScale = zoomScale
-                }
-            }
+    private func clampPan(fitFrame: CGRect) {
+        if zoomScale <= 1.01 {
+            panOffset = .zero
+            return
+        }
+        let maxOffsetX = max(0, (fitFrame.width * zoomScale - fitFrame.width) * 0.5 + 36)
+        let maxOffsetY = max(0, (fitFrame.height * zoomScale - fitFrame.height) * 0.5 + 36)
+        panOffset = CGSize(
+            width: min(maxOffsetX, max(-maxOffsetX, panOffset.width)),
+            height: min(maxOffsetY, max(-maxOffsetY, panOffset.height))
+        )
     }
 
-    private var panGesture: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                panOffset = CGSize(
-                    width: lastPanOffset.width + value.translation.width,
-                    height: lastPanOffset.height + value.translation.height
-                )
-            }
-            .onEnded { _ in
-                lastPanOffset = panOffset
-            }
+    private func normalizedPoint(from displayPoint: CGPoint, fitFrame: CGRect) -> CGPoint {
+        guard fitFrame.width > 0, fitFrame.height > 0 else { return .zero }
+        let safeScale = max(0.001, zoomScale)
+        let baseX = (displayPoint.x - panOffset.width - fitFrame.midX) / safeScale + fitFrame.midX
+        let baseY = (displayPoint.y - panOffset.height - fitFrame.midY) / safeScale + fitFrame.midY
+        return CGPoint(
+            x: min(1.0, max(0.0, (baseX - fitFrame.minX) / fitFrame.width)),
+            y: min(1.0, max(0.0, (baseY - fitFrame.minY) / fitFrame.height))
+        )
+    }
+
+    private func clampToDisplayedImage(_ pt: CGPoint, fitFrame: CGRect) -> CGPoint {
+        let halfW = fitFrame.width * zoomScale * 0.5
+        let halfH = fitFrame.height * zoomScale * 0.5
+        let cx = fitFrame.midX + panOffset.width
+        let cy = fitFrame.midY + panOffset.height
+        return CGPoint(
+            x: min(cx + halfW, max(cx - halfW, pt.x)),
+            y: min(cy + halfH, max(cy - halfH, pt.y))
+        )
     }
 
     private func resetZoom() {
         zoomScale = 1.0
-        lastZoomScale = 1.0
         panOffset = .zero
-        lastPanOffset = .zero
     }
 
     private func aspectFitFrame(for imageSize: CGSize, in container: CGSize, padding: CGFloat) -> CGRect {

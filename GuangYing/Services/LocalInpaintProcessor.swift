@@ -232,7 +232,7 @@ final class LocalInpaintProcessor {
         var filled = pyramid[0].data
 
         // Harmonic boundary smoothing (Gauss-Seidel passes strictly inside hole pixels)
-        let passes = 18
+        let passes = 32
         for _ in 0..<passes {
             for y in 1..<(workH - 1) {
                 let row = y * workW

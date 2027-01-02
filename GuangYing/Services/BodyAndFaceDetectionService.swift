@@ -100,14 +100,24 @@ final class BodyAndFaceDetectionService {
                 )
             }
             if pts.count >= 11 {
-                // Contour typically runs left temple -> chin -> right temple
                 let leftIdx = max(0, Int(Double(pts.count - 1) * 0.24))
                 let midIdx = pts.count / 2
                 let rightIdx = min(pts.count - 1, Int(Double(pts.count - 1) * 0.76))
-                leftCheek = pts[leftIdx]
+                var c1 = pts[leftIdx]
+                var c2 = pts[rightIdx]
+                // Vision's faceContour winds from viewer-right to viewer-left;
+                // always guarantee leftCheek.x <= rightCheek.x in image display space.
+                if c1.x > c2.x {
+                    swap(&c1, &c2)
+                }
+                leftCheek = c1
                 chinTip = pts[midIdx]
-                rightCheek = pts[rightIdx]
+                rightCheek = c2
             }
+        }
+
+        if leftCheek.x > rightCheek.x {
+            swap(&leftCheek, &rightCheek)
         }
 
         return DetectedFaceGeometry(

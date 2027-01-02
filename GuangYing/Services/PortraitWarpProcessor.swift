@@ -83,13 +83,13 @@ final class PortraitWarpProcessor {
                     }
                 }
 
-                // Background protection: dampen displacement strongly outside the subject mask
+                // Background protection: dampen displacement outside the subject silhouette
+                // while keeping a soft rim right at the body/face edge so contours pull cleanly.
                 if let mask = maskBuffer, (dx != 0 || dy != 0) {
                     let mx = min(maskW - 1, max(0, Int((px / Float(width)) * Float(maskW))))
                     let my = min(maskH - 1, max(0, Int((py / Float(height)) * Float(maskH))))
                     let mVal = Float(mask[my * maskW + mx]) / 255.0
-                    // Keep a soft feather margin right along the subject silhouette
-                    let protection = min(1.0, max(0.0, (mVal - 0.08) / 0.55))
+                    let protection = min(1.0, max(0.0, (mVal - 0.02) / 0.38))
                     let smoothProtect = protection * protection * (3.0 - 2.0 * protection)
                     dx *= smoothProtect
                     dy *= smoothProtect
@@ -232,52 +232,65 @@ final class PortraitWarpProcessor {
                 let fh = Float(face.height) * height
                 let cx = Float(face.center.x) * width
                 let cy = Float(face.center.y) * height
-                let lx = Float(face.leftCheek.x) * width
-                let ly = Float(face.leftCheek.y) * height
-                let rx = Float(face.rightCheek.x) * width
-                let ry = Float(face.rightCheek.y) * height
+                let rawLX = Float(face.leftCheek.x) * width
+                let rawLY = Float(face.leftCheek.y) * height
+                let rawRX = Float(face.rightCheek.x) * width
+                let rawRY = Float(face.rightCheek.y) * height
+                // Extra spatial guard: ensure (lx, ly) is strictly the left side of the face
+                let lx = rawLX <= rawRX ? rawLX : rawRX
+                let ly = rawLX <= rawRX ? rawLY : rawRY
+                let rx = rawLX <= rawRX ? rawRX : rawLX
+                let ry = rawLX <= rawRX ? rawRY : rawLY
                 let chinX = Float(face.chinTip.x) * width
                 let chinY = Float(face.chinTip.y) * height
 
-                // Combine 瘦脸 (gentle inward only) and 脸宽 (negative narrows, positive widens)
-                let combinedHorizontal = slimStrength * 0.068 + (-widthStrength) * 0.075
+                // Combine 瘦脸 (inward only) and 脸宽 (negative narrows, positive widens)
+                // Inverse mapping: to slim (pull visually inward), left side (x < cx) MUST sample
+                // from further left (negative shiftX), right side (x > cx) from further right (positive shiftX).
+                let combinedHorizontal = slimStrength * 0.092 + (-widthStrength) * 0.095
                 if abs(combinedHorizontal) > 0.0005 {
                     let shiftMag = fw * combinedHorizontal
-                    let cheekRadius = max(20.0, fw * 0.44)
+                    let cheekRadius = max(22.0, fw * 0.46)
 
-                    // For left cheek (x < cx), outward vector points LEFT (-dx), pulling visually RIGHT (inward)
+                    // Left cheek -> negative shiftX samples further left (background pulls cheek inward -> slimmer)
+                    let leftSign: Float = lx <= cx ? -1.0 : 1.0
                     fields.append(WarpField(
                         centerX: lx,
                         centerY: ly,
                         radius: cheekRadius,
-                        shiftX: -shiftMag,
+                        shiftX: leftSign * shiftMag,
                         shiftY: -shiftMag * 0.12
                     ))
-                    // For right cheek (x > cx), outward vector points RIGHT (+dx), pulling visually LEFT (inward)
+                    // Right cheek -> positive shiftX samples further right (background pulls cheek inward -> slimmer)
+                    let rightSign: Float = rx >= cx ? 1.0 : -1.0
                     fields.append(WarpField(
                         centerX: rx,
                         centerY: ry,
                         radius: cheekRadius,
-                        shiftX: shiftMag,
+                        shiftX: rightSign * shiftMag,
                         shiftY: -shiftMag * 0.12
                     ))
 
                     // Subtle lower-jaw taper when slimming
                     if slimStrength > 0.01 {
-                        let jawShift = fw * slimStrength * 0.042
-                        let jawRadius = max(18.0, fw * 0.34)
+                        let jawShift = fw * slimStrength * 0.056
+                        let jawRadius = max(18.0, fw * 0.35)
+                        let ljx = (lx + chinX) * 0.5
+                        let ljy = (ly + chinY) * 0.5
+                        let rjx = (rx + chinX) * 0.5
+                        let rjy = (ry + chinY) * 0.5
                         fields.append(WarpField(
-                            centerX: (lx + chinX) * 0.5,
-                            centerY: (ly + chinY) * 0.5,
+                            centerX: ljx,
+                            centerY: ljy,
                             radius: jawRadius,
-                            shiftX: -jawShift,
+                            shiftX: (ljx <= cx ? -1.0 : 1.0) * jawShift,
                             shiftY: -jawShift * 0.08
                         ))
                         fields.append(WarpField(
-                            centerX: (rx + chinX) * 0.5,
-                            centerY: (ry + chinY) * 0.5,
+                            centerX: rjx,
+                            centerY: rjy,
                             radius: jawRadius,
-                            shiftX: jawShift,
+                            shiftX: (rjx >= cx ? 1.0 : -1.0) * jawShift,
                             shiftY: -jawShift * 0.08
                         ))
                     }
